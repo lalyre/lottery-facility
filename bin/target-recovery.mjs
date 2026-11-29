@@ -154,7 +154,7 @@ export class RecoveryIndex {
         this.maximumPayout = Math.max(...payouts);
         this.ArrayType = this.maximumPayout <= 0xFFFFFFFF ? Uint32Array : Float64Array;
         const bytes = targets.length * (config.tickets + 4) * this.ArrayType.BYTES_PER_ELEMENT;
-        if (bytes > 512 * 1024 * 1024) throw new Error('Configuration dépassant 512 Mio de tableaux de gains');
+        if (bytes > 2048 * 1024 * 1024) throw new Error('Configuration dépassant 512 Mio de tableaux de gains');
         if (!Number.isSafeInteger(this.maximumPayout * config.tickets) ||
             !Number.isSafeInteger(config.targetCents * targets.length)) throw new Error('Sommes trop élevées pour un calcul entier exact');
     }
