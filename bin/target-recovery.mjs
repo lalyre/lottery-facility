@@ -7,8 +7,8 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync,
     realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { openTextStream } from './input-text.mjs';
-import { makeTargets, randomGenerator, popcount, validateRow, validateRows, validateConfig,
+import { readTextLines } from './input-text.mjs';
+import { makeTargets, randomGenerator, maskOf, countMatches, validateRow, validateRows, validateConfig,
     loadRows, parseTextRow } from './target-covering.mjs';
 
 export const HELP = `Usage: node bin/target-recovery.mjs [paramètres]
@@ -120,15 +120,8 @@ function sample(items, count, random) {
     return copy.slice(0, count);
 }
 
-function maskOf(row) {
-    const mask = new Uint32Array(3);
-    for (const ball of row) mask[(ball - 1) >>> 5] |= 1 << ((ball - 1) & 31);
-    return mask;
-}
-
 function payoutForMasks(ticket, draw, payouts) {
-    const hits = popcount(ticket[0] & draw[0]) + popcount(ticket[1] & draw[1]) + popcount(ticket[2] & draw[2]);
-    return payouts[hits];
+    return payouts[countMatches(ticket, draw)];
 }
 
 export function recoveryScore(totals, target) {
@@ -349,16 +342,6 @@ function rowsText(rows) {
     return rows.map(rowText).join('\n') + '\n';
 }
 
-async function* drawLines(file) {
-    let remainder = '';
-    for await (const chunk of openTextStream(file)) {
-        const lines = (remainder + chunk).split('\n');
-        remainder = lines.pop();
-        yield* lines;
-    }
-    if (remainder) yield remainder;
-}
-
 async function filterRecovery(values) {
     const required = ['profile', 'tickets-game', 'combinations', 'target'];
     const missing = required.filter(flag => values[flag] === undefined);
@@ -420,7 +403,7 @@ async function filterRecovery(values) {
     let complete = false;
     try {
         for (const output of outputs) output.fd = openSync(output.file, 'wx');
-        for await (const line of drawLines(values.combinations)) {
+        for await (const line of readTextLines(values.combinations)) {
             lineNumber++;
             const draw = parseTextRow(line);
             if (!draw) continue;

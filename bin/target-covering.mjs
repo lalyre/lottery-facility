@@ -9,14 +9,25 @@
 // --seconds et --iterations sont facultatifs et valent 0 par défaut (sans limite).
 // Choisir --seconds 60 pour un essai limité à 60 secondes.
 import { parseArgs } from 'node:util';
-import { writeFileSync, mkdirSync, existsSync, realpathSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readTextFile } from './input-text.mjs';
+import { readTextFile, readTextLines } from './input-text.mjs';
 
 export const HELP = `Usage: node bin/target-covering.mjs [paramètres]
 
-Paramètres obligatoires (sans valeur par défaut) :
+Filtrer les tirages avec un jeu existant :
+  --filter                     Évaluer le jeu sans lancer de recherche
+  --tickets-game fichier       Grilles du champion (.txt ou .json)
+  --combinations fichier      Tirages à filtrer, une ligne par tirage (alias --targets)
+  --hits N                     Correspondances minimales par grille
+  --target-count N             Grilles gagnantes requises par tirage (défaut : 1)
+  Les tailles sont déduites des fichiers. --ticket-size et --draw-size imposent une taille.
+  --total-balls impose la borne des numéros (défaut : 96).
+  Les exports se terminent par .covered.txt et .uncovered.txt.
+  node bin/target-covering.mjs --filter --tickets-game GAME.txt --combinations stock.txt --hits 11
+
+Paramètres de recherche obligatoires (sans valeur par défaut) :
   --total-balls N              Nombre total de boules, maximum 96
   --totalBalls N               Alias de --total-balls
   --draw-size N                Nombre de numéros par tirage cible
@@ -83,9 +94,29 @@ function binomial(n, k) {
     return result;
 }
 
+const coverageFields = { 'total-balls': 'totalBalls', 'draw-size': 'drawSize', 'ticket-size': 'ticketSize',
+    hits: 'hits', 'target-count': 'targetCount' };
+
+function validateCoverageConfig(config) {
+    for (const field of Object.values(coverageFields)) {
+        if (!Number.isSafeInteger(config[field]) || config[field] < 1) {
+            throw new Error(`${field}: entier strictement positif requis`);
+        }
+    }
+    if (config.totalBalls > 96 || config.drawSize > config.totalBalls || config.ticketSize > config.totalBalls) {
+        throw new Error('Univers maximal 96 ; tailles dans l’univers');
+    }
+    if (config.hits > config.ticketSize) {
+        throw new Error(`--hits ${config.hits} est impossible avec des grilles de ${config.ticketSize} numéros`);
+    }
+    if (config.hits > config.drawSize) {
+        throw new Error(`--hits ${config.hits} est impossible avec des tirages de ${config.drawSize} numéros`);
+    }
+}
+
 export function validateConfig(config) {
-    for (const field of ['totalBalls', 'drawSize', 'ticketSize', 'hits', 'targetCount', 'tickets',
-        'draws', 'candidates', 'replacementCandidates', 'restartEvery']) {
+    validateCoverageConfig(config);
+    for (const field of ['tickets', 'draws', 'candidates', 'replacementCandidates', 'restartEvery']) {
         if (!Number.isSafeInteger(config[field]) || config[field] < 1) {
             throw new Error(`${field}: entier strictement positif requis`);
         }
@@ -94,10 +125,6 @@ export function validateConfig(config) {
         if (!Number.isSafeInteger(config[field]) || config[field] < 0) {
             throw new Error(`${field}: entier positif ou nul requis`);
         }
-    }
-    if (config.totalBalls > 96 || config.drawSize > config.totalBalls || config.ticketSize > config.totalBalls ||
-        config.hits > Math.min(config.drawSize, config.ticketSize)) {
-        throw new Error('Univers maximal 96 ; tailles dans l’univers ; seuil compatible avec tirage et grille');
     }
     if (config.seed > 0xFFFFFFFF) throw new Error('seed: maximum 4294967295');
     if (config.targetCount > config.tickets) throw new Error('targetCount ne peut pas dépasser le nombre de grilles');
@@ -140,8 +167,12 @@ export function loadRows(file, property) {
     return text.split(/\r?\n/).map(parseTextRow).filter(Boolean);
 }
 
+function formatRow(row) {
+    return row.map(number => String(number).padStart(2, '0')).join(' ');
+}
+
 function formatRows(rows) {
-    return rows.map(row => row.map(number => String(number).padStart(2, '0')).join(' ')).join('\n') + '\n';
+    return rows.map(formatRow).join('\n') + '\n';
 }
 
 export function makeTargets(config) {
@@ -175,6 +206,16 @@ export function popcount(value) {
     value -= (value >>> 1) & 0x55555555;
     value = (value & 0x33333333) + ((value >>> 2) & 0x33333333);
     return (((value + (value >>> 4)) & 0x0F0F0F0F) * 0x01010101) >>> 24;
+}
+
+export function maskOf(row) {
+    const mask = new Uint32Array(3);
+    for (const ball of row) mask[(ball - 1) >>> 5] |= 1 << ((ball - 1) & 31);
+    return mask;
+}
+
+export function countMatches(ticket, draw) {
+    return popcount(ticket[0] & draw[0]) + popcount(ticket[1] & draw[1]) + popcount(ticket[2] & draw[2]);
 }
 
 function visitBits(words, visit) {
@@ -471,15 +512,83 @@ export async function search(index, config, { onRecord = () => {}, onProgress = 
         neutralReplacements: neutral, elapsedSeconds: (performance.now() - started) / 1000 };
 }
 
+async function filterCoverage(values, config, inputFile) {
+    const required = ['tickets-game', 'hits'];
+    const missing = required.filter(flag => values[flag] === undefined);
+    if (!inputFile) missing.push('combinations');
+    if (missing.length) throw new Error(`Paramètres manquants : ${missing.map(flag => '--' + flag).join(', ')}`);
+    const allowed = new Set([...required, ...Object.keys(coverageFields), 'filter', 'totalBalls', 'targets', 'combinations', 'output']);
+    const extra = Object.keys(values).filter(flag => !allowed.has(flag));
+    if (extra.length) throw new Error(`Options incompatibles avec --filter : ${extra.map(flag => '--' + flag).join(', ')}`);
+
+    const game = loadRows(values['tickets-game'], 'tickets');
+    if (!Array.isArray(game) || !game.length) throw new Error('Jeu champion : liste non vide requise');
+    const { ticketSize = game[0]?.length, totalBalls = 96, hits, targetCount = 1 } = config;
+    let { drawSize } = config;
+    // Validate the game before constructing masks. If the draw size is inferred,
+    // check the threshold against the actual size when the first draw is read.
+    validateCoverageConfig({ ticketSize, drawSize: drawSize ?? totalBalls, totalBalls, hits, targetCount });
+    const tickets = validateRows(game, ticketSize, totalBalls, 'Jeu champion');
+    if (targetCount > tickets.length) throw new Error('targetCount ne peut pas dépasser le nombre de grilles');
+    const masks = tickets.map(maskOf);
+
+    const prefix = resolve(values.output ?? `results/target-covering-filter-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+    const covered = { file: `${prefix}.covered.txt`, count: 0, buffer: '' };
+    const uncovered = { file: `${prefix}.uncovered.txt`, count: 0, buffer: '' };
+    const outputs = [covered, uncovered];
+    if (outputs.some(({ file }) => existsSync(file))) throw new Error('Préfixe de sortie déjà utilisé ; choisir un autre --output');
+    mkdirSync(dirname(prefix), { recursive: true });
+
+    let lineNumber = 0;
+    let complete = false;
+    try {
+        for (const output of outputs) output.fd = openSync(output.file, 'wx');
+        for await (const line of readTextLines(inputFile)) {
+            lineNumber++;
+            const draw = parseTextRow(line);
+            if (!draw) continue;
+            if (drawSize === undefined) {
+                drawSize = draw.length;
+                validateCoverageConfig({ ticketSize, drawSize, totalBalls, hits, targetCount });
+            }
+            validateRow(draw, drawSize, totalBalls, 'Tirages', lineNumber);
+            const drawMask = maskOf(draw);
+            let qualifying = 0;
+            for (const mask of masks) {
+                if (countMatches(mask, drawMask) >= hits && ++qualifying >= targetCount) break;
+            }
+            const output = qualifying >= targetCount ? covered : uncovered;
+            output.count++;
+            output.buffer += formatRow(draw) + '\n';
+            if (output.buffer.length >= 65536) {
+                writeFileSync(output.fd, output.buffer);
+                output.buffer = '';
+            }
+        }
+        if (!covered.count && !uncovered.count) throw new Error('Tirages : liste non vide requise');
+        for (const output of outputs) writeFileSync(output.fd, output.buffer);
+        complete = true;
+    } finally {
+        for (const output of outputs) {
+            if (output.fd === undefined) continue;
+            closeSync(output.fd);
+            if (!complete) unlinkSync(output.file);
+        }
+    }
+    console.log(`${covered.count + uncovered.count} tirages évalués avec ${tickets.length} grilles ; objectif au moins ${targetCount} fois ${hits}/${ticketSize}.`);
+    console.log(`${covered.count} couverts → ${covered.file}`);
+    console.log(`${uncovered.count} non couverts → ${uncovered.file}`);
+}
+
 async function run(args) {
-    const names = { 'total-balls': 'totalBalls', totalBalls: 'totalBalls', 'draw-size': 'drawSize', 'ticket-size': 'ticketSize',
-        hits: 'hits', 'target-count': 'targetCount', tickets: 'tickets', draws: 'draws', seed: 'seed', candidates: 'candidates',
+    const names = { ...coverageFields, totalBalls: 'totalBalls', tickets: 'tickets', draws: 'draws', seed: 'seed', candidates: 'candidates',
         'replacement-candidates': 'replacementCandidates', 'restart-every': 'restartEvery',
         iterations: 'iterations', seconds: 'seconds' };
     const { values } = parseArgs({ args, options: {
         ...Object.fromEntries(Object.keys(names).map(key => [key, { type: 'string' }])),
         targets: { type: 'string' }, combinations: { type: 'string' },
-        start: { type: 'string' }, output: { type: 'string' },
+        start: { type: 'string' }, output: { type: 'string' }, 'tickets-game': { type: 'string' },
+        filter: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
     } });
     if (!args.length || values.help) {
@@ -492,13 +601,15 @@ async function run(args) {
         throw new Error('Valeurs différentes pour --total-balls et --totalBalls ; utiliser une seule valeur');
     }
     for (const [flag, key] of Object.entries(names)) if (values[flag] !== undefined) config[key] = Number(values[flag]);
-    for (const flag of ['targets', 'combinations', 'start', 'output']) {
+    for (const flag of ['targets', 'combinations', 'start', 'output', 'tickets-game']) {
         if (values[flag] !== undefined && !values[flag].trim()) throw new Error(`${flag}: chemin non vide requis`);
     }
     if (values.targets !== undefined && values.combinations !== undefined) {
         throw new Error('Utiliser --targets ou --combinations, pas les deux');
     }
     const inputFile = values.targets ?? values.combinations;
+    if (values.filter) return filterCoverage(values, config, inputFile);
+    if (values['tickets-game']) throw new Error('--tickets-game requiert --filter');
     const missing = Object.entries(names).filter(([flag, key]) =>
         flag !== 'totalBalls' && key !== 'seed' && !(key === 'draws' && inputFile) && config[key] === undefined)
         .map(([flag]) => `--${flag}`);

@@ -14,6 +14,45 @@ const DEFAULTS = { totalBalls: 56, drawSize: 16, ticketSize: 5, hits: 4, targetC
     restartEvery: 10000, iterations: 0, seconds: 0 };
 const SEARCH_ARGS = ['--seed', '20261104', '--replacement-candidates', '1', '--restart-every', '10000', '--seconds', '0'];
 
+test('filter applies the hit threshold and ticket quota to every occurrence in a draw file', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'target-covering-filter-'));
+    try {
+        const cli = fileURLToPath(new URL('../bin/target-covering.mjs', import.meta.url));
+        const common = Array.from({ length: 10 }, (_, i) => i + 1);
+        const covered = [...common, 11, 12, 14, 33, 40, 56].join(' ');
+        const onlyOne = [...common, 12, 13, 30, 33, 40, 56].join(' ');
+        const neither = [...common, 30, 31, 32, 33, 40, 56].join(' ');
+        writeFileSync(join(directory, 'GAME.json'), JSON.stringify({
+            tickets: [[...common, 11, 12, 13], [...common, 11, 14, 15]],
+        }));
+        writeFileSync(join(directory, 'draws.txt'), `\uFEFF# Tirages\r\n${covered}\r\n${neither}\r\n${covered}\r\n${onlyOne}`, 'utf16le');
+        const baseArgs = [cli, '--filter', '--tickets-game', 'GAME.json', '--combinations', 'draws.txt', '--hits', '11'];
+        const impossible = spawnSync(process.execPath, [...baseArgs.slice(0, -1), '14', '--output', 'impossible'],
+            { cwd: directory, encoding: 'utf8' });
+        assert.equal(impossible.status, 1);
+        assert.match(impossible.stderr, /--hits 14 est impossible avec des grilles de 13 numéros/);
+        assert.ok(!readdirSync(directory).some(file => file.startsWith('impossible.')));
+        const simple = spawnSync(process.execPath, [...baseArgs, '--output', 'simple'], { cwd: directory, encoding: 'utf8' });
+        assert.equal(simple.status, 0, simple.stderr);
+        assert.match(simple.stdout, /3 couverts/);
+        assert.match(simple.stdout, /1 non couverts/);
+        const args = [...baseArgs, '--total-balls', '56', '--draw-size', '16', '--ticket-size', '13',
+            '--target-count', '2', '--output', 'filtered'];
+        const result = spawnSync(process.execPath, args, { cwd: directory, encoding: 'utf8' });
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stdout, /2 couverts/);
+        assert.match(result.stdout, /2 non couverts/);
+        const read = suffix => readFileSync(join(directory, `filtered.${suffix}.txt`), 'utf8')
+            .trim().split('\n').map(line => line.split(' ').map(Number).join(' '));
+        assert.deepEqual(read('covered'), [covered, covered]);
+        assert.deepEqual(read('uncovered'), [neither, onlyOne]);
+        const repeat = spawnSync(process.execPath, args, { cwd: directory, encoding: 'utf8' });
+        assert.equal(repeat.status, 1);
+        assert.match(repeat.stderr, /déjà utilisé/);
+        assert.deepEqual(read('uncovered'), [neither, onlyOne]);
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
 test('row files accept UTF-8 and PowerShell UTF-16LE for text and JSON', () => {
     const directory = mkdtempSync(join(tmpdir(), 'target-rows-'));
     try {

@@ -26,3 +26,13 @@ export function openTextStream(file) {
         throw error;
     }
 }
+
+export async function* readTextLines(file) {
+    let remainder = '';
+    for await (const chunk of openTextStream(file)) {
+        const lines = (remainder + chunk).split('\n');
+        remainder = lines.pop();
+        yield* lines;
+    }
+    if (remainder) yield remainder;
+}
