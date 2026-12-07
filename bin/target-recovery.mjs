@@ -8,7 +8,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync,
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readTextLines } from './input-text.mjs';
-import { makeTargets, randomGenerator, maskOf, countMatches, validateRow, validateRows, validateConfig,
+import { MAX_SEARCH_TICKETS, makeTargets, randomGenerator, maskOf, countMatches, validateRow, validateRows, validateConfig,
     loadRows, parseTextRow } from './target-covering.mjs';
 
 export const HELP = `Usage: node bin/target-recovery.mjs [paramètres]
@@ -27,7 +27,7 @@ Mode filtrage :
 Paramètres obligatoires en mode recherche :
   --profile fichier.json      Géométrie, mise et tableau des lots
   --ticket-size N              Nombre de numéros par grille
-  --tickets N                  Nombre de grilles distinctes
+  --tickets N                  Nombre de grilles distinctes (max. ${MAX_SEARCH_TICKETS})
   --target EUR                 Gain TOTAL brut souhaité par tirage, ex. 8 ou 8.50
   --draws N                    Tirages distincts à générer, OU :
   --combinations fichier      Tous les tirages de ton échantillon fixe

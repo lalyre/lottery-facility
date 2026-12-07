@@ -161,6 +161,8 @@ test('four times 3/4 means at least four tickets, and 4/4 also qualifies', () =>
 });
 
 test('configuration and duplicate rows are rejected explicitly', () => {
+    assert.doesNotThrow(() => validateConfig({ ...DEFAULTS, tickets: 25_000 }));
+    assert.throws(() => validateConfig({ ...DEFAULTS, tickets: 25_001 }), /supérieur à 25000/);
     for (const change of [{ hits: 6 }, { totalBalls: 97 }, { draws: 0 }, { seed: -1 }, { seconds: 0.5 },
         { seed: 2 ** 32 }, { totalBalls: 5, drawSize: 5, tickets: 2 }]) {
         assert.throws(() => validateConfig({ ...DEFAULTS, ...change }));

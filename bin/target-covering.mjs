@@ -14,6 +14,8 @@ import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readTextFile, readTextLines } from './input-text.mjs';
 
+export const MAX_SEARCH_TICKETS = 25_000;
+
 export const HELP = `Usage: node bin/target-covering.mjs [paramètres]
 
 Filtrer les tirages avec un jeu existant :
@@ -34,7 +36,7 @@ Paramètres de recherche obligatoires (sans valeur par défaut) :
   --ticket-size N              Nombre de numéros par grille
   --hits N                     Correspondances minimales par grille gagnante
   --target-count N             Nombre minimum de grilles gagnantes par cible
-  --tickets N                  Nombre de grilles distinctes à construire
+  --tickets N                  Nombre de grilles distinctes à construire (max. ${MAX_SEARCH_TICKETS})
 
 Source des cibles (au moins une source obligatoire) :
   --draws N                    Générer N tirages distincts
@@ -128,8 +130,8 @@ export function validateConfig(config) {
     }
     if (config.seed > 0xFFFFFFFF) throw new Error('seed: maximum 4294967295');
     if (config.targetCount > config.tickets) throw new Error('targetCount ne peut pas dépasser le nombre de grilles');
-    if (config.tickets > 10000 || BigInt(config.tickets) > binomial(config.totalBalls, config.ticketSize)) {
-        throw new Error('Budget de grilles distinctes impossible ou supérieur à 10000');
+    if (config.tickets > MAX_SEARCH_TICKETS || BigInt(config.tickets) > binomial(config.totalBalls, config.ticketSize)) {
+        throw new Error(`Budget de grilles distinctes impossible ou supérieur à ${MAX_SEARCH_TICKETS}`);
     }
 }
 
