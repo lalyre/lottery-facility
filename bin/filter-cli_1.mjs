@@ -405,8 +405,8 @@ for (let i = 0; i < filterCommand.length; i++) {
 			filterCombinations.push(null);
 			break;
 
-		case /filename\(([\w|\.]*)\)/.test(filterCommand[i].trim()):
-			let match = /filename\(([\w|\.]*)\)/.exec(filterCommand[i]);
+		case /filename\(([^)]+)\)/.test(filterCommand[i].trim()):
+			let match = /filename\(([^)]+)\)/.exec(filterCommand[i]);
 			filename.push(match[1]);
 			if (!fs.existsSync(filename[i].trim())) {
 				console.error(`File ${filename[i]} does not exist.`);
